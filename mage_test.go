@@ -78,11 +78,16 @@ func TestDoAllDecryptsFiles(t *testing.T) {
 			ciphertext := encryptFixture(t, plaintext, tt.armored)
 			writeTestFile(t, path, ciphertext)
 
+			output := strings.TrimSuffix(path, ".age")
+			if tt.keep {
+				writeTestFile(t, output, []byte("existing output"))
+			}
+
 			if failed := doAll([]string{path}, true, false, tt.keep, testPrompt(t, true)); len(failed) != 0 {
 				t.Fatalf("failed to decrypt %v", failed)
 			}
 
-			if got := readTestFile(t, strings.TrimSuffix(path, ".age")); !bytes.Equal(got, plaintext) {
+			if got := readTestFile(t, output); !bytes.Equal(got, plaintext) {
 				t.Errorf("plaintext file = %q, want %q", got, plaintext)
 			}
 
@@ -141,6 +146,90 @@ func TestDoAllRejectsWrongPassphrase(t *testing.T) {
 
 	if got := readTestFile(t, path); !bytes.Equal(got, ciphertext) {
 		t.Error("ciphertext changed after authentication failure")
+	}
+}
+
+func TestDoAllPreservesFilesOnDecryptionFailure(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		passphrase string
+		corrupt    bool
+		existing   bool
+	}{
+		{name: "wrong passphrase", passphrase: "wrong passphrase", existing: true},
+		{name: "corrupt payload with existing output", passphrase: testPassphrase, corrupt: true, existing: true},
+		{name: "corrupt payload with no output", passphrase: testPassphrase, corrupt: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			output := filepath.Join(dir, "plain")
+			input := output + ".age"
+
+			ciphertext := encryptFixture(t, bytes.Repeat([]byte("plaintext"), 8192), false)
+			if tt.corrupt {
+				ciphertext[len(ciphertext)-1] ^= 1
+			}
+			writeTestFile(t, input, ciphertext)
+
+			if tt.existing {
+				writeTestFile(t, output, []byte("existing output"))
+			}
+
+			files := []string{input}
+			failed := doAll(files, true, false, false, func(bool) (string, error) { return tt.passphrase, nil })
+			if !reflect.DeepEqual(failed, files) {
+				t.Errorf("failed files = %v, want %v", failed, files)
+			}
+
+			if got := readTestFile(t, input); !bytes.Equal(got, ciphertext) {
+				t.Error("ciphertext changed after decryption failed")
+			}
+
+			wantEntries := 1
+			if tt.existing {
+				wantEntries++
+				if got := string(readTestFile(t, output)); got != "existing output" {
+					t.Error("existing output changed after decryption failed")
+				}
+			} else {
+				assertFileAbsent(t, output)
+			}
+
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != wantEntries {
+				t.Errorf("directory entries = %v, want %d", entries, wantEntries)
+			}
+		})
+	}
+}
+
+func TestDoAllPreservesInputWhenOutputCannotBeReplaced(t *testing.T) {
+	input := filepath.Join(t.TempDir(), "plain")
+	plaintext := []byte("plaintext")
+	writeTestFile(t, input, plaintext)
+
+	output := input + ".age"
+	if err := os.Mkdir(output, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	child := filepath.Join(output, "existing")
+	writeTestFile(t, child, []byte("existing output"))
+
+	files := []string{input}
+	if failed := doAll(files, false, false, false, testPrompt(t, false)); !reflect.DeepEqual(failed, files) {
+		t.Errorf("failed files = %v, want %v", failed, files)
+	}
+
+	if got := readTestFile(t, input); !bytes.Equal(got, plaintext) {
+		t.Error("plaintext changed before the encrypted output could replace the destination")
+	}
+
+	if got := string(readTestFile(t, child)); got != "existing output" {
+		t.Error("existing output directory changed")
 	}
 }
 
