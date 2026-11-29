@@ -2,6 +2,10 @@ version: 2
 
 project_name: mage
 
+before:
+  hooks:
+    - go test ./...
+
 builds:
   - env:
       - CGO_ENABLED=0
@@ -28,7 +32,7 @@ archives:
     builds_info:
       owner: root
       group: root
-      mtime: "{{ .CommitTimestamp }}"
+      mtime: "{{ .CommitDate }}"
     wrap_in_directory: false
 
 release:
